@@ -42,6 +42,9 @@
     const Eye = (props) => <IconBase {...props}><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></IconBase>;
     const EyeOff = (props) => <IconBase {...props}><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></IconBase>;
     const Settings = (props) => <IconBase {...props}><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.1a2 2 0 0 1-1-1.72v-.51a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></IconBase>;
+    const List = (props) => <IconBase {...props}><line x1="8" x2="21" y1="6" y2="6"/><line x1="8" x2="21" y1="12" y2="12"/><line x1="8" x2="21" y1="18" y2="18"/><line x1="3" x2="3.01" y1="6" y2="6"/><line x1="3" x2="3.01" y1="12" y2="12"/><line x1="3" x2="3.01" y1="18" y2="18"/></IconBase>;
+    const ChevronDown = (props) => <IconBase {...props}><polyline points="6 9 12 15 18 9"/></IconBase>;
+    const ChevronUp = (props) => <IconBase {...props}><polyline points="18 15 12 9 6 15"/></IconBase>;
 
     // --- Constants ---
     const HOURS = 24; 
@@ -153,8 +156,8 @@
 
     const ChronodexVisual = ({ 
         tasks, 
-        width = 600, 
-        height = 600, 
+        width = "100%", 
+        height = "auto", 
         interactive = false, 
         selectedSlots = new Set(), 
         hoveredSlot = null,
@@ -164,18 +167,136 @@
         editingId = null,
         now = null,
         selectionColor = null,
-        activeRange = [0, 24] // Default full day
+        activeRange = [0, 24],
+        showLabels = true,
+        hoveredTaskId = null,
+        setHoveredTaskId = () => {}
     }) => {
         
         const getTaskForSlot = (slotId) => tasks.find(t => t.slots.includes(slotId));
 
-        // Filter wedges based on active range
         const visibleWedges = React.useMemo(() => {
             return STATIC_WEDGES.filter(w => w.hour >= activeRange[0] && w.hour < activeRange[1]);
         }, [activeRange]);
 
+        // Helper to render advanced task labels with multi-column collision detection
+        const renderTaskLabels = () => {
+            // First pass: Calculate initial positions and angles
+            const labelsData = tasks.map(task => {
+                if (!task.slots || task.slots.length === 0) return null;
+                
+                const minutesList = task.slots.map(s => {
+                    const [h, m] = s.split(':').map(Number);
+                    return h * 60 + m;
+                }).sort((a, b) => a - b);
+                
+                const startMin = minutesList[0];
+                const endMin = minutesList[minutesList.length - 1] + 15;
+                const midMin = (startMin + endMin) / 2;
+                
+                const hourForRadius = Math.floor(midMin / 60) % 24;
+                if (hourForRadius < activeRange[0] || hourForRadius >= activeRange[1]) return null;
+
+                const isPM = hourForRadius >= 12;
+                const { outer } = getRadiiForHour(hourForRadius);
+                const angle = ((midMin % 720) / 720) * 360;
+                const isRight = angle >= 0 && angle <= 180;
+                
+                const startPos = polarToCartesian(300, 300, outer, angle);
+                // Keep the elbow tight so the line neatly snakes outwards
+                const elbowRadius = Math.max(outer + 12, 140); 
+                const elbowPos = polarToCartesian(300, 300, elbowRadius, angle);
+                
+                return { task, angle, isRight, isPM, startPos, elbowPos, y: elbowPos.y };
+            }).filter(Boolean);
+
+            // Prevent overlapping labels vertically. 
+            // We resolve collisions per column so inner labels don't push outer labels up/down.
+            const resolveYCollisions = (labels) => {
+                labels.sort((a, b) => a.y - b.y);
+                const MIN_DIST = 26; 
+                for (let pass = 0; pass < 15; pass++) {
+                    let moved = false;
+                    for (let i = 0; i < labels.length - 1; i++) {
+                        const l1 = labels[i];
+                        const l2 = labels[i + 1];
+                        const dist = l2.y - l1.y;
+                        if (dist < MIN_DIST) {
+                            const overlap = MIN_DIST - dist;
+                            l1.y -= overlap / 2;
+                            l2.y += overlap / 2;
+                            moved = true;
+                        }
+                    }
+                    if (!moved) break;
+                }
+                return labels;
+            };
+
+            const rightLabelsInner = resolveYCollisions(labelsData.filter(l => l.isRight && !l.isPM));
+            const rightLabelsOuter = resolveYCollisions(labelsData.filter(l => l.isRight && l.isPM));
+            const leftLabelsInner = resolveYCollisions(labelsData.filter(l => !l.isRight && !l.isPM));
+            const leftLabelsOuter = resolveYCollisions(labelsData.filter(l => !l.isRight && l.isPM));
+
+            return [...rightLabelsInner, ...rightLabelsOuter, ...leftLabelsInner, ...leftLabelsOuter].map(l => {
+                const { task, startPos, elbowPos, isRight, isPM, y } = l;
+                
+                // Define clearly separated columns for inner (AM) and outer (PM)
+                const baseEndX = isRight ? (isPM ? 530 : 420) : (isPM ? 70 : 180);
+                
+                // Draw line to the base end X, ensuring it always travels outward from the elbow
+                const endX = isRight ? Math.max(elbowPos.x + 10, baseEndX) : Math.min(elbowPos.x - 10, baseEndX);
+                const connectorX = isRight ? endX - 8 : endX + 8;
+                const textX = isRight ? endX + 6 : endX - 6;
+                
+                const isDimmed = editingId ? (task.id !== editingId) : (hoveredTaskId && task.id !== hoveredTaskId);
+                const isHovered = hoveredTaskId === task.id;
+                
+                return (
+                    <g 
+                        key={`label-${task.id}`} 
+                        style={{ opacity: isDimmed ? 0.2 : 1 }} 
+                        className="transition-opacity duration-300 cursor-pointer"
+                        onMouseEnter={() => setHoveredTaskId(task.id)}
+                        onMouseLeave={() => setHoveredTaskId(null)}
+                    >
+                        <circle cx={startPos.x} cy={startPos.y} r="4" fill={task.color.value} stroke="white" strokeWidth="1.5" className="pointer-events-none" />
+                        <path 
+                            d={`M ${startPos.x} ${startPos.y} L ${elbowPos.x} ${elbowPos.y} L ${connectorX} ${y} L ${endX} ${y}`} 
+                            fill="none" 
+                            stroke={task.color.value} 
+                            strokeWidth={isHovered ? "2.5" : "1.5"} 
+                            strokeLinejoin="round"
+                            opacity={isHovered ? "0.8" : "0.5"}
+                            className="pointer-events-none transition-all duration-200"
+                        />
+                        <text
+                            x={textX}
+                            y={y}
+                            textAnchor={isRight ? "start" : "end"}
+                            dominantBaseline="middle"
+                            className={`font-bold tracking-wide drop-shadow-sm transition-all duration-200 pointer-events-none ${isHovered ? 'text-[14px]' : 'text-[12px]'}`}
+                            style={{ fill: task.color.value, stroke: '#ffffff', strokeWidth: 4, paintOrder: 'stroke' }}
+                        >
+                            {task.title}
+                        </text>
+                        {/* Invisible bounding box to make hovering the text easier */}
+                        <rect 
+                            x={isRight ? textX : textX - 150} 
+                            y={y - 12} 
+                            width="150" 
+                            height="24" 
+                            fill="transparent" 
+                            className="cursor-pointer"
+                        />
+                    </g>
+                );
+            });
+        };
+
+        // Widened viewBox gives the graph and labels maximum space 
         return (
-            <svg viewBox="0 0 600 600" width={width} height={height} className={`drop-shadow-xl transition-all duration-500 ${interactive ? '' : ''}`}>
+            <svg viewBox="-80 -40 760 680" width={width} height={height} className={`drop-shadow-xl transition-all duration-500 ${interactive ? '' : ''}`}>
                 <defs>
                     <filter id="soft-shadow" x="-20%" y="-20%" width="140%" height="140%">
                       <feGaussianBlur in="SourceAlpha" stdDeviation="2"/>
@@ -188,7 +309,6 @@
                     </filter>
                 </defs>
 
-                {/* Central Hub */}
                 <circle cx="300" cy="300" r="50" fill="white" filter="url(#hub-shadow)" />
                 <circle cx="300" cy="300" r="45" fill="none" stroke="#f1f5f9" strokeWidth="1" />
                 
@@ -216,17 +336,35 @@
                         if (isSelected) fill = selectionColor ? selectionColor.value : COLORS[0].value; 
                         else if (editingId && task && task.id === editingId) fill = '#ffffff';
 
-                        const isDimmed = editingId && isOccupied && task.id !== editingId;
+                        let opacityVal = 1;
+                        if (editingId) {
+                            if (isOccupied && task.id !== editingId) opacityVal = 0.2;
+                        } else if (hoveredTaskId) {
+                            if (!isOccupied || task.id !== hoveredTaskId) opacityVal = 0.2;
+                        } else if (hoveredSlot && !hoveredSlot.startsWith(wedge.hourLabel + ':')) {
+                            opacityVal = 0.8;
+                        }
+
                         if (!isOccupied && !isSelected) fill = '#f8fafc';
 
                         return (
                             <g 
                                 key={wedge.id} 
                                 onClick={() => interactive && onWedgeClick(wedge.id, task)}
-                                onMouseEnter={() => interactive && onWedgeEnter(`${wedge.hourLabel}:${wedge.minute === 0 ? '00' : wedge.minute}`)}
-                                onMouseLeave={() => interactive && onWedgeLeave(null)}
+                                onMouseEnter={() => {
+                                    if (interactive) {
+                                        onWedgeEnter(`${wedge.hourLabel}:${wedge.minute === 0 ? '00' : wedge.minute}`);
+                                        if (isOccupied) setHoveredTaskId(task.id);
+                                    }
+                                }}
+                                onMouseLeave={() => {
+                                    if (interactive) {
+                                        onWedgeLeave(null);
+                                        if (isOccupied) setHoveredTaskId(null);
+                                    }
+                                }}
                                 className={interactive ? "cursor-pointer transition-opacity duration-200" : ""}
-                                style={{ opacity: isDimmed ? 0.3 : (hoveredSlot && !hoveredSlot.startsWith(wedge.hourLabel + ':')) ? 0.9 : 1 }}
+                                style={{ opacity: opacityVal }}
                             >
                                 <path d={wedge.path} fill={fill} stroke="white" strokeWidth="1" />
                                 {interactive && wedge.isHourStart && (
@@ -242,7 +380,6 @@
 
                 {interactive && now && (() => {
                      const currentHour = now.getHours();
-                     // Only show hand if current hour is within active range
                      if (currentHour < activeRange[0] || currentHour >= activeRange[1]) return null;
 
                      const currentMinute = now.getMinutes();
@@ -259,6 +396,9 @@
                         </>
                      );
                 })()}
+
+                {/* Render Advanced Callout Labels */}
+                {interactive && showLabels && renderTaskLabels()}
             </svg>
         );
     };
@@ -272,112 +412,36 @@
       const [showHiddenStats, setShowHiddenStats] = React.useState(false);
       const [deleteModal, setDeleteModal] = React.useState({ show: false, date: null });
       const [settingsModal, setSettingsModal] = React.useState(false);
+      const [isAgendaOpen, setIsAgendaOpen] = React.useState(true);
+      const [showGraphLabels, setShowGraphLabels] = React.useState(true);
+      const [hoveredTaskId, setHoveredTaskId] = React.useState(null);
       
-      // Active Hours State
       const [activeRange, setActiveRange] = React.useState(() => {
-          try {
-              const saved = localStorage.getItem('chronodex_active_hours');
-              return saved ? JSON.parse(saved) : [0, 24];
-          } catch(e) { return [0, 24]; }
+          try { return JSON.parse(localStorage.getItem('chronodex_active_hours')) || [0, 24]; } catch(e) { return [0, 24]; }
       });
+      React.useEffect(() => localStorage.setItem('chronodex_active_hours', JSON.stringify(activeRange)), [activeRange]);
 
-      React.useEffect(() => {
-          localStorage.setItem('chronodex_active_hours', JSON.stringify(activeRange));
-      }, [activeRange]);
-
-      // 1. Color Labels State
       const [categoryLabels, setCategoryLabels] = React.useState(() => {
-          try {
-              const saved = localStorage.getItem('chronodex_labels');
-              return saved ? JSON.parse(saved) : DEFAULT_LABELS;
-          } catch(e) { return DEFAULT_LABELS; }
+          try { return JSON.parse(localStorage.getItem('chronodex_labels')) || DEFAULT_LABELS; } catch(e) { return DEFAULT_LABELS; }
       });
+      React.useEffect(() => localStorage.setItem('chronodex_labels', JSON.stringify(categoryLabels)), [categoryLabels]);
 
-      // 1a. Visible Colors State
       const [visibleColors, setVisibleColors] = React.useState(() => {
-          try {
-              const saved = localStorage.getItem('chronodex_visible_colors');
-              return saved ? new Set(JSON.parse(saved)) : new Set(COLORS.map(c => c.id));
-          } catch(e) { return new Set(COLORS.map(c => c.id)); }
+          try { return new Set(JSON.parse(localStorage.getItem('chronodex_visible_colors'))) || new Set(COLORS.map(c=>c.id)); } catch(e) { return new Set(COLORS.map(c=>c.id)); }
       });
+      React.useEffect(() => localStorage.setItem('chronodex_visible_colors', JSON.stringify([...visibleColors])), [visibleColors]);
 
-      React.useEffect(() => {
-          localStorage.setItem('chronodex_labels', JSON.stringify(categoryLabels));
-      }, [categoryLabels]);
-
-      React.useEffect(() => {
-          localStorage.setItem('chronodex_visible_colors', JSON.stringify([...visibleColors]));
-      }, [visibleColors]);
-
-      const updateLabel = (colorValue, newName) => {
-          setCategoryLabels(prev => ({...prev, [colorValue]: newName}));
-      };
-
+      const updateLabel = (colorValue, newName) => setCategoryLabels(prev => ({...prev, [colorValue]: newName}));
       const toggleColorVisibility = (id) => {
           const next = new Set(visibleColors);
-          if (next.has(id)) {
-              if (next.size > 1) next.delete(id); 
-          } else {
-              next.add(id);
-          }
+          if (next.has(id)) { if (next.size > 1) next.delete(id); } else { next.add(id); }
           setVisibleColors(next);
       };
 
-      // 2. Data Store with LocalStorage Persistence
       const [allData, setAllData] = React.useState(() => {
-          try {
-              const saved = localStorage.getItem('chronodex_data');
-              if (saved) {
-                  return JSON.parse(saved);
-              }
-          } catch (e) {
-              console.error("Failed to load local storage", e);
-          }
-
-          // Initialize with some Mock Data
-          const mock = {};
-          const today = new Date();
-          
-          const createMockTask = (id, title, colorIdx, startHour, durationSlots) => {
-             const slots = [];
-             for(let i=0; i<durationSlots; i++) {
-                 const min = (i*15) % 60;
-                 const h = startHour + Math.floor((i*15)/60);
-                 slots.push(`${h}:${min}`);
-             }
-             return { id, title, color: COLORS[colorIdx], slots };
-          };
-
-          const todayStr = today.toISOString().split('T')[0];
-          mock[todayStr] = [];
-
-          const yesterday = new Date(today);
-          yesterday.setDate(yesterday.getDate() - 1);
-          const yStr = yesterday.toISOString().split('T')[0];
-          mock[yStr] = [
-              createMockTask(1, 'Gym', 2, 7, 4), 
-              createMockTask(2, 'Work Block', 1, 9, 12), 
-              createMockTask(3, 'Reading', 3, 20, 6), 
-          ];
-
-          const day2 = new Date(today);
-          day2.setDate(day2.getDate() - 2);
-          const d2Str = day2.toISOString().split('T')[0];
-          mock[d2Str] = [
-              createMockTask(4, 'Deep Work', 1, 8, 16), 
-              createMockTask(5, 'Meeting', 1, 13, 4), 
-          ];
-          
-          return mock;
+          try { return JSON.parse(localStorage.getItem('chronodex_data')) || {}; } catch(e) { return {}; }
       });
-
-      React.useEffect(() => {
-          try {
-              localStorage.setItem('chronodex_data', JSON.stringify(allData));
-          } catch(e) {
-              console.error("Failed to save to local storage", e);
-          }
-      }, [allData]);
+      React.useEffect(() => localStorage.setItem('chronodex_data', JSON.stringify(allData)), [allData]);
 
       const [editingId, setEditingId] = React.useState(null); 
       const [selectedSlots, setSelectedSlots] = React.useState(new Set()); 
@@ -388,16 +452,13 @@
       const tasks = allData[currentDate] || [];
 
       React.useEffect(() => {
-        const timer = setInterval(() => setNow(new Date()), 1000 * 60); 
+        const timer = setInterval(() => {
+            setNow(new Date());
+        }, 1000 * 60); 
         return () => clearInterval(timer);
-      }, []);
+      }, []); 
 
-      const updateTasks = (newTasks) => {
-          setAllData(prev => ({
-              ...prev,
-              [currentDate]: newTasks
-          }));
-      };
+      const updateTasks = (newTasks) => setAllData(prev => ({ ...prev, [currentDate]: newTasks }));
 
       const handleWedgeClick = (slotId, existingTask) => {
         if (editingId) {
@@ -411,18 +472,12 @@
           const newSelection = new Set(selectedSlots);
           newSelection.add(slotId);
           setSelectedSlots(newSelection);
-        } 
-        else {
-          if (existingTask) {
-            startEditing(existingTask);
-          } 
+        } else {
+          if (existingTask) { startEditing(existingTask); } 
           else {
             const newSelection = new Set(selectedSlots);
-            if (newSelection.has(slotId)) {
-              newSelection.delete(slotId);
-            } else {
-              newSelection.add(slotId);
-            }
+            if (newSelection.has(slotId)) newSelection.delete(slotId);
+            else newSelection.add(slotId);
             setSelectedSlots(newSelection);
           }
         }
@@ -445,21 +500,10 @@
 
       const saveTask = () => {
         if (!newTaskTitle.trim() || selectedSlots.size === 0) return;
-
         if (editingId) {
-          updateTasks(tasks.map(t => t.id === editingId ? {
-            ...t,
-            title: newTaskTitle,
-            color: newTaskColor,
-            slots: Array.from(selectedSlots)
-          } : t));
+          updateTasks(tasks.map(t => t.id === editingId ? { ...t, title: newTaskTitle, color: newTaskColor, slots: Array.from(selectedSlots) } : t));
         } else {
-          const newTask = {
-            id: Date.now(),
-            title: newTaskTitle,
-            color: newTaskColor,
-            slots: Array.from(selectedSlots)
-          };
+          const newTask = { id: Date.now(), title: newTaskTitle, color: newTaskColor, slots: Array.from(selectedSlots) };
           updateTasks([...tasks, newTask]);
         }
         cancelEdit();
@@ -468,62 +512,35 @@
       const deleteTask = (e, taskId) => {
         e.stopPropagation();
         updateTasks(tasks.filter(t => t.id !== taskId));
-        if (editingId === taskId) {
-          cancelEdit();
-        }
+        if (editingId === taskId) cancelEdit();
       };
       
-      const navigateToDate = (dateStr) => {
-          setCurrentDate(dateStr);
-          setView('planner');
-      }
-
-      const requestDeleteDay = (e, date) => {
-          e.stopPropagation(); 
-          setDeleteModal({ show: true, date });
-      };
-
+      const navigateToDate = (dateStr) => { setCurrentDate(dateStr); setView('planner'); }
+      const requestDeleteDay = (e, date) => { e.stopPropagation(); setDeleteModal({ show: true, date }); };
       const confirmDeleteDay = () => {
-          if (deleteModal.date) {
-              setAllData(prev => {
-                  const newData = { ...prev };
-                  delete newData[deleteModal.date];
-                  return newData;
-              });
-          }
+          if (deleteModal.date) setAllData(prev => { const n = { ...prev }; delete n[deleteModal.date]; return n; });
           setDeleteModal({ show: false, date: null });
       };
 
       const exportData = () => {
-          const payload = {
-              data: allData,
-              labels: categoryLabels 
-          };
+          const payload = { data: allData, labels: categoryLabels };
           const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(payload));
-          const downloadAnchorNode = document.createElement('a');
-          downloadAnchorNode.setAttribute("href", dataStr);
-          downloadAnchorNode.setAttribute("download", `chronodex_backup_${new Date().toISOString().split('T')[0]}.json`);
-          document.body.appendChild(downloadAnchorNode);
-          downloadAnchorNode.click();
-          downloadAnchorNode.remove();
+          const a = document.createElement('a');
+          a.setAttribute("href", dataStr);
+          a.setAttribute("download", `chronodex_backup_${new Date().toISOString().split('T')[0]}.json`);
+          document.body.appendChild(a); a.click(); a.remove();
       };
 
-      const importData = (event) => {
-        const fileReader = new FileReader();
-        fileReader.readAsText(event.target.files[0], "UTF-8");
-        fileReader.onload = e => {
+      const importData = (e) => {
+        const fr = new FileReader();
+        fr.readAsText(e.target.files[0], "UTF-8");
+        fr.onload = ev => {
             try {
-                const parsed = JSON.parse(e.target.result);
-                if (parsed.data && parsed.labels) {
-                    setAllData(parsed.data);
-                    setCategoryLabels(parsed.labels);
-                } else {
-                    setAllData(parsed);
-                }
+                const p = JSON.parse(ev.target.result);
+                if (p.data && p.labels) { setAllData(p.data); setCategoryLabels(p.labels); } 
+                else { setAllData(p); }
                 alert("Data imported successfully!");
-            } catch (err) {
-                alert("Failed to parse file. Please select a valid JSON backup.");
-            }
+            } catch (err) { alert("Failed to parse file."); }
         };
       };
 
@@ -536,17 +553,17 @@
         });
         const [startH, startM] = sorted[0].split(':').map(Number);
         const [lastH, lastM] = sorted[sorted.length - 1].split(':').map(Number);
-        let endH = lastH;
-        let endM = lastM + 15;
+        let endH = lastH; let endM = lastM + 15;
         if (endM >= 60) { endH = (endH + 1) % 24; endM = 0; }
-        const formatTime = (h, m) => `${h}:${m.toString().padStart(2, '0')}`;
-        return `${formatTime(startH, startM)} - ${formatTime(endH, endM)}`;
+        return `${startH}:${startM.toString().padStart(2, '0')} - ${endH}:${endM.toString().padStart(2, '0')}`;
       };
       
       const stats = React.useMemo(() => {
         const totalSlots = tasks.reduce((acc, t) => acc + t.slots.length, 0);
         const totalHours = (totalSlots * 15) / 60;
-        const percentage = Math.round((totalSlots / (24 * 4)) * 100);
+        const activeDuration = activeRange[1] - activeRange[0];
+        const safeDuration = activeDuration > 0 ? activeDuration : 24;
+        const percentage = Math.round((totalHours / safeDuration) * 100);
         const byColorValue = tasks.reduce((acc, t) => {
             const hex = t.color.value;
             if (!acc[hex]) acc[hex] = { ...t.color, minutes: 0, count: 0 };
@@ -554,34 +571,24 @@
             acc[hex].count += 1;
             return acc;
         }, {});
-        return { totalHours, percentage, byColorValue };
-      }, [tasks]);
+        return { totalHours, percentage, byColorValue, activeDuration: safeDuration };
+      }, [tasks, activeRange]);
 
       const renderCategoryRow = (colorDef, isVisible) => {
           const stat = stats.byColorValue[colorDef.value] || { minutes: 0 };
           const currentName = categoryLabels[colorDef.value];
-          
           return (
                 <div key={colorDef.id} className={`group flex flex-col ${!isVisible ? 'opacity-50 grayscale' : ''} transition-all`}>
                     <div className="flex justify-between items-center text-xs mb-1 gap-2">
                         <div className="flex items-center gap-2 flex-1">
-                            <button onClick={() => toggleColorVisibility(colorDef.id)} className="text-slate-300 hover:text-slate-500 p-1">
-                                {isVisible ? <Eye size={14} /> : <EyeOff size={14} />}
-                            </button>
+                            <button onClick={() => toggleColorVisibility(colorDef.id)} className="text-slate-300 hover:text-slate-500 p-1">{isVisible ? <Eye size={14} /> : <EyeOff size={14} />}</button>
                             <div className={`w-2 h-2 rounded-full ${colorDef.bg}`}></div>
-                            <input 
-                                type="text" 
-                                value={currentName} 
-                                onChange={(e) => updateLabel(colorDef.value, e.target.value)}
-                                className="bg-transparent border-b border-transparent hover:border-slate-300 focus:border-blue-400 focus:outline-none text-slate-600 focus:text-blue-700 w-full transition-colors font-medium px-0 py-0.5"
-                            />
+                            <input type="text" value={currentName} onChange={(e) => updateLabel(colorDef.value, e.target.value)} className="bg-transparent border-b border-transparent hover:border-slate-300 focus:border-blue-400 focus:outline-none text-slate-600 focus:text-blue-700 w-full transition-colors font-medium px-0 py-0.5" />
                         </div>
-                        <span className="font-medium text-slate-700 min-w-[30px] text-right">
-                            {stat.minutes >= 60 ? `${(stat.minutes / 60).toFixed(1)}h` : `${stat.minutes}m`}
-                        </span>
+                        <span className="font-medium text-slate-700 min-w-[30px] text-right">{stat.minutes >= 60 ? `${(stat.minutes / 60).toFixed(1)}h` : `${stat.minutes}m`}</span>
                     </div>
                     <div className="h-1 bg-slate-50 rounded-full overflow-hidden w-full ml-7">
-                        <div className={`h-full ${colorDef.bg} opacity-80`} style={{width: `${(stat.minutes / (24*60)) * 100 * 3}%`}}></div>
+                        <div className={`h-full ${colorDef.bg} opacity-80`} style={{width: `${(stat.minutes / (stats.activeDuration * 60)) * 100}%`}}></div>
                     </div>
                 </div>
           );
@@ -592,250 +599,206 @@
 
       return (
         <div className="min-h-screen bg-slate-50 font-sans selection:bg-slate-200 flex flex-col">
-          
-          {/* Top Bar */}
-          <header className="bg-white border-b border-slate-200 sticky top-0 z-20">
+          <header className="bg-white border-b border-slate-200 sticky top-0 z-30">
             <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between">
               <div className="flex items-center gap-3">
-                <div className="bg-slate-800 text-white p-2 rounded-lg">
-                  <Clock size={20} />
-                </div>
+                <div className="bg-slate-800 text-white p-2 rounded-lg"><Clock size={20} /></div>
                 <h1 className="text-xl font-bold tracking-tight text-slate-800">Chronodex<span className="text-slate-400 font-light">.24h</span></h1>
               </div>
-              
               <div className="flex items-center gap-4">
-                  {/* Navigation Tabs */}
                   <div className="flex bg-slate-100 p-1 rounded-lg">
-                      <button 
-                        onClick={() => setView('planner')}
-                        className={`px-4 py-1.5 rounded-md text-sm font-medium transition-all ${view === 'planner' ? 'bg-white shadow-sm text-slate-800' : 'text-slate-500 hover:text-slate-700'}`}
-                      >
-                        Planner
-                      </button>
-                      <button 
-                        onClick={() => setView('history')}
-                        className={`px-4 py-1.5 rounded-md text-sm font-medium transition-all ${view === 'history' ? 'bg-white shadow-sm text-slate-800' : 'text-slate-500 hover:text-slate-700'}`}
-                      >
-                        History
-                      </button>
+                      <button onClick={() => setView('planner')} className={`px-4 py-1.5 rounded-md text-sm font-medium transition-all ${view === 'planner' ? 'bg-white shadow-sm text-slate-800' : 'text-slate-500 hover:text-slate-700'}`}>Planner</button>
+                      <button onClick={() => setView('history')} className={`px-4 py-1.5 rounded-md text-sm font-medium transition-all ${view === 'history' ? 'bg-white shadow-sm text-slate-800' : 'text-slate-500 hover:text-slate-700'}`}>History</button>
                   </div>
-                  
-                  {/* Settings Button */}
-                  <button 
-                    onClick={() => setSettingsModal(true)}
-                    className="p-2 hover:bg-slate-100 rounded-full text-slate-500 transition-colors"
-                    title="Active Hours Settings"
-                  >
-                    <Settings size={20} />
-                  </button>
+                  <button onClick={() => setSettingsModal(true)} className="p-2 hover:bg-slate-100 rounded-full text-slate-500 transition-colors" title="Active Hours Settings"><Settings size={20} /></button>
               </div>
             </div>
           </header>
 
           <main className="flex-1 max-w-6xl w-full mx-auto px-4 py-8 relative">
-            
             {view === 'planner' ? (
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 animate-in fade-in duration-300">
-                    {/* LEFT COLUMN: Controls & List */}
-                    <div className="lg:col-span-4 space-y-6">
-                        {/* Date Header */}
-                        <div className="flex items-center justify-between mb-2">
-                             <h2 className="text-2xl font-bold text-slate-800">
+                <div className="flex flex-col gap-8 animate-in fade-in duration-300">
+                    
+                    {/* Page Header (Date) */}
+                    <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-slate-200 pb-4">
+                        <div>
+                            <h2 className="text-3xl font-bold text-slate-800 tracking-tight">
                                 {new Date(currentDate).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}
-                             </h2>
-                             {currentDate !== new Date().toISOString().split('T')[0] && (
-                                 <button onClick={() => setCurrentDate(new Date().toISOString().split('T')[0])} className="text-xs text-blue-600 font-medium hover:underline">
-                                     Jump to Today
-                                 </button>
-                             )}
-                        </div>
-
-                        {/* Editor */}
-                        <div className={`rounded-2xl shadow-sm border overflow-hidden transition-colors ${editingId ? 'bg-blue-50/50 border-blue-100' : 'bg-white border-slate-100'}`}>
-                            <div className="p-5 border-b border-slate-50 flex items-center justify-between">
-                            <h2 className={`font-semibold flex items-center gap-2 ${editingId ? 'text-blue-700' : 'text-slate-700'}`}>
-                                {editingId ? <><Edit2 size={18} /> Edit Block</> : <><Plus size={18} /> New Block</>}
                             </h2>
-                            {editingId && <button onClick={cancelEdit} className="text-slate-400 hover:text-slate-600"><X size={18} /></button>}
-                            </div>
-                            <div className="p-5 space-y-4">
-                                <div>
-                                    <div className="flex items-center justify-between bg-white/50 p-3 rounded-lg border border-slate-100">
-                                    <span className="text-sm font-medium text-slate-600">
-                                        {selectedSlots.size > 0 ? `${selectedSlots.size} slots (${selectedSlots.size * 15} mins)` : 'Click wedges on the dial'}
-                                    </span>
-                                    {selectedSlots.size > 0 && <button onClick={() => setSelectedSlots(new Set())} className="text-xs text-red-500 hover:text-red-600 font-medium">Clear</button>}
-                                    </div>
-                                </div>
-                                <input type="text" value={newTaskTitle} onChange={(e) => setNewTaskTitle(e.target.value)} placeholder="Task Name..." className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-slate-800/10 focus:border-slate-800" />
-                                <div className="flex gap-2">
-                                    {COLORS.map((c) => (
-                                        <button 
-                                            key={c.id} 
-                                            onClick={() => setNewTaskColor(c)} 
-                                            className={`w-8 h-8 rounded-full transition-transform ${c.bg} ${newTaskColor.value === c.value ? 'ring-2 ring-offset-2 ring-slate-400 scale-110' : 'hover:scale-105'}`} 
-                                            title={categoryLabels[c.value]} 
-                                        />
-                                    ))}
-                                </div>
-                                <button onClick={saveTask} disabled={selectedSlots.size === 0 || !newTaskTitle.trim()} className={`w-full py-2.5 rounded-lg text-sm font-medium transition-colors flex items-center justify-center gap-2 ${editingId ? 'bg-blue-600 hover:bg-blue-700 text-white shadow-lg' : 'bg-slate-800 hover:bg-slate-700 text-white'} disabled:opacity-50 disabled:cursor-not-allowed`}><CheckCircle2 size={16} /> {editingId ? 'Update' : 'Save'}</button>
-                            </div>
+                            <p className="text-slate-500 font-medium mt-1">Today's Schedule</p>
                         </div>
-
-                        {/* Agenda */}
-                        <div className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden">
-                            <div className="p-5 border-b border-slate-50 flex items-center justify-between">
-                                <h2 className="font-semibold text-slate-700">Agenda</h2>
-                                <span className="text-xs text-slate-400 font-medium">{tasks.length} tasks</span>
-                            </div>
-                            <div className="divide-y divide-slate-50 max-h-[300px] overflow-y-auto">
-                                {tasks.length === 0 ? <div className="p-8 text-center text-slate-400 text-sm">No tasks scheduled.</div> : tasks.sort((a,b) => parseInt(a.slots[0]) - parseInt(b.slots[0])).map(task => (
-                                    <div key={task.id} onClick={() => startEditing(task)} className={`p-4 flex items-center justify-between group cursor-pointer transition-colors ${editingId === task.id ? 'bg-blue-50' : 'hover:bg-slate-50'}`}>
-                                        <div className="flex items-center gap-3">
-                                            <div className={`w-3 h-3 rounded-full ${task.color.bg}`} />
-                                            <div>
-                                                <p className={`text-sm font-medium ${editingId === task.id ? 'text-blue-900' : 'text-slate-700'}`}>{task.title}</p>
-                                                <p className={`text-xs ${editingId === task.id ? 'text-blue-400' : 'text-slate-400'}`}>
-                                                    <span className="font-medium mr-1 text-slate-500">{getTaskTimeRange(task.slots)}</span>
-                                                    <span className="opacity-50">• {categoryLabels[task.color.value]}</span> 
-                                                </p>
-                                            </div>
-                                        </div>
-                                        <button onClick={(e) => deleteTask(e, task.id)} className="text-slate-300 hover:text-red-500 transition-colors p-2"><Trash2 size={16} /></button>
-                                    </div>
-                                ))}
-                            </div>
-                        </div>
-
-                        {/* Stats / Categories */}
-                        <div className="bg-white rounded-2xl shadow-sm border border-slate-100 p-5">
-                            <h2 className="font-semibold text-slate-700 mb-4 flex items-center gap-2"><PieChart size={18} className="text-slate-400" /> Day Overview</h2>
-                            
-                            <div className="mb-6">
-                                <div className="flex justify-between text-xs mb-2">
-                                    <span className="text-slate-500">Scheduled Time</span>
-                                    <span className="font-medium text-slate-700">{stats.totalHours.toFixed(1)}h <span className="text-slate-400">/ 24h</span></span>
-                                </div>
-                                <div className="h-2 bg-slate-100 rounded-full overflow-hidden flex"><div className="h-full bg-slate-800 transition-all duration-500 ease-out" style={{width: `${stats.percentage}%`}}></div></div>
-                            </div>
-
-                            <div className="space-y-3">
-                                <div className="flex justify-between items-end mb-2">
-                                    <p className="text-[10px] text-slate-400 uppercase tracking-wider">Categories</p>
-                                    {hiddenCats.length > 0 && (
-                                        <button onClick={() => setShowHiddenStats(!showHiddenStats)} className="text-[10px] text-blue-500 hover:text-blue-600 font-medium transition-colors">
-                                            {showHiddenStats ? 'Hide hidden' : `Show hidden (${hiddenCats.length})`}
-                                        </button>
-                                    )}
-                                </div>
-                                
-                                {visibleCats.map(colorDef => renderCategoryRow(colorDef, true))}
-                                
-                                {showHiddenStats && hiddenCats.map(colorDef => renderCategoryRow(colorDef, false))}
-                            </div>
-                        </div>
+                        {currentDate !== new Date().toISOString().split('T')[0] && (
+                             <button onClick={() => setCurrentDate(new Date().toISOString().split('T')[0])} className="px-4 py-2 bg-blue-50 text-blue-600 text-sm font-semibold rounded-lg hover:bg-blue-100 transition-colors">
+                                 Jump to Today
+                             </button>
+                         )}
                     </div>
 
-                    {/* RIGHT COLUMN: Chronodex */}
-                    <div className="lg:col-span-8 flex flex-col items-center justify-center bg-white rounded-2xl shadow-sm border border-slate-100 p-8 h-fit">
-                        <div className="relative w-full max-w-[650px] aspect-square select-none">
-                            <div className="absolute top-4 left-4 z-10 pointer-events-none">
-                                {hoveredSlot ? (
-                                    <div className="bg-slate-800/90 text-white text-xs px-3 py-1.5 rounded-full backdrop-blur-sm shadow-lg">
-                                        {(() => { const [h, m] = hoveredSlot.split(':'); return `${h}:${m} ${parseInt(h) >= 12 ? 'PM' : 'AM'}`; })()}
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+                        
+                        {/* LEFT COLUMN: Input Tools & Info (Col-4) */}
+                        <div className="lg:col-span-4 space-y-6">
+                            
+                            {/* Editor */}
+                            <div className={`bg-white rounded-3xl shadow-sm border border-slate-100 p-6 overflow-hidden transition-colors ${editingId ? 'ring-2 ring-blue-50' : ''}`}>
+                                <div className="flex items-center justify-between mb-4">
+                                    <h2 className={`font-bold flex items-center gap-2 text-lg ${editingId ? 'text-blue-700' : 'text-slate-700'}`}>
+                                        {editingId ? <><Edit2 size={20} /> Edit Block</> : <><Plus size={20} /> New Block</>}
+                                    </h2>
+                                    {editingId && <button onClick={cancelEdit} className="text-slate-400 hover:text-slate-600"><X size={20} /></button>}
+                                </div>
+                                
+                                <div className="space-y-5">
+                                    <div>
+                                        <div className="flex items-center justify-between bg-slate-50 p-4 rounded-xl border border-slate-100">
+                                            <span className="text-sm font-medium text-slate-600">
+                                                {selectedSlots.size > 0 ? `${selectedSlots.size} slots (${selectedSlots.size * 15} mins)` : 'Click wedges on the dial'}
+                                            </span>
+                                            {selectedSlots.size > 0 && <button onClick={() => setSelectedSlots(new Set())} className="text-xs text-red-500 hover:text-red-600 font-bold uppercase tracking-wider">Clear</button>}
+                                        </div>
                                     </div>
-                                ) : <div className="text-slate-400 text-xs font-medium">Hover to see time</div>}
+                                    
+                                    <div className="space-y-2">
+                                        <label className="text-xs font-bold text-slate-400 uppercase tracking-wider ml-1">Task</label>
+                                        <input type="text" value={newTaskTitle} onChange={(e) => setNewTaskTitle(e.target.value)} placeholder="Task Name..." className="w-full px-4 py-3 bg-white border border-slate-200 rounded-xl text-sm font-medium focus:outline-none focus:ring-2 focus:ring-slate-800/10 focus:border-slate-800" />
+                                    </div>
+
+                                    <div className="space-y-2">
+                                        <label className="text-xs font-bold text-slate-400 uppercase tracking-wider ml-1">Category</label>
+                                        <div className="flex gap-2 flex-wrap">
+                                            {COLORS.filter(c => visibleColors.has(c.id)).map((c) => (
+                                                <button 
+                                                    key={c.id} 
+                                                    onClick={() => setNewTaskColor(c)} 
+                                                    className={`w-8 h-8 rounded-full transition-transform ${c.bg} ${newTaskColor.value === c.value ? 'ring-2 ring-offset-2 ring-slate-400 scale-110' : 'hover:scale-105 opacity-70 hover:opacity-100'}`} 
+                                                    title={categoryLabels[c.value]} 
+                                                />
+                                            ))}
+                                        </div>
+                                    </div>
+                                    
+                                    <button onClick={saveTask} disabled={selectedSlots.size === 0 || !newTaskTitle.trim()} className={`w-full py-3 rounded-xl text-sm font-bold transition-all flex items-center justify-center gap-2 ${editingId ? 'bg-blue-600 hover:bg-blue-700 text-white shadow-lg shadow-blue-200' : 'bg-slate-800 hover:bg-slate-900 text-white shadow-lg shadow-slate-200'} disabled:opacity-50 disabled:cursor-not-allowed disabled:shadow-none`}>
+                                        <CheckCircle2 size={18} /> {editingId ? 'Update Block' : 'Save Block'}
+                                    </button>
+                                </div>
                             </div>
                             
-                            {/* Main Chronodex Visual */}
-                            <ChronodexVisual 
-                                tasks={tasks} 
-                                interactive={true}
-                                selectedSlots={selectedSlots}
-                                hoveredSlot={hoveredSlot}
-                                editingId={editingId}
-                                now={now}
-                                selectionColor={newTaskColor}
-                                activeRange={activeRange}
-                                onWedgeClick={handleWedgeClick}
-                                onWedgeEnter={setHoveredSlot}
-                                onWedgeLeave={setHoveredSlot}
-                            />
+                            {/* Stats */}
+                            <div className="bg-white rounded-3xl shadow-sm border border-slate-100 p-6">
+                                <h2 className="font-bold text-slate-700 mb-4 flex items-center gap-2 border-b border-slate-100 pb-4"><PieChart size={20} className="text-slate-400" /> Day Overview</h2>
+                                <div className="mb-6">
+                                    <div className="flex justify-between text-xs mb-2">
+                                        <span className="text-slate-500 font-medium uppercase tracking-wider">Scheduled</span>
+                                        <span className="font-bold text-slate-700">{stats.totalHours.toFixed(1)}h <span className="text-slate-400 font-normal">/ {stats.activeDuration}h</span></span>
+                                    </div>
+                                    <div className="h-3 bg-slate-100 rounded-full overflow-hidden flex shadow-inner">
+                                        <div className="h-full bg-slate-800 transition-all duration-700 ease-out" style={{width: `${stats.percentage}%`}}></div>
+                                    </div>
+                                </div>
+                                <div className="space-y-3">
+                                    <div className="flex justify-between items-end mb-2">
+                                        <p className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">Categories</p>
+                                        {hiddenCats.length > 0 && (<button onClick={() => setShowHiddenStats(!showHiddenStats)} className="text-[10px] text-blue-500 hover:text-blue-600 font-bold transition-colors">{showHiddenStats ? 'Hide hidden' : `Show hidden (${hiddenCats.length})`}</button>)}
+                                    </div>
+                                    {visibleCats.map(colorDef => renderCategoryRow(colorDef, true))}
+                                    {showHiddenStats && hiddenCats.map(colorDef => renderCategoryRow(colorDef, false))}
+                                </div>
+                            </div>
+
+                            {/* Agenda */}
+                            <div className="bg-white rounded-3xl shadow-sm border border-slate-100 p-6 transition-all duration-300">
+                                <div 
+                                    className="flex items-center justify-between mb-2 border-b border-slate-100 pb-4 cursor-pointer group"
+                                    onClick={() => setIsAgendaOpen(!isAgendaOpen)}
+                                >
+                                    <h2 className="font-bold text-slate-800 flex items-center gap-2 group-hover:text-blue-600 transition-colors"><List size={20} className="text-slate-400 group-hover:text-blue-500"/> Agenda</h2>
+                                    <div className="flex items-center gap-3">
+                                        <span className="text-xs bg-slate-100 text-slate-600 px-2 py-1 rounded-full font-bold">{tasks.length} tasks</span>
+                                        <div className="p-1 rounded-full hover:bg-slate-100 transition-colors text-slate-400 group-hover:text-blue-500">
+                                            {isAgendaOpen ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
+                                        </div>
+                                    </div>
+                                </div>
+                                
+                                {isAgendaOpen && (
+                                    <div className="max-h-[300px] overflow-y-auto pr-2 space-y-1 mt-4 animate-in slide-in-from-top-2 fade-in duration-200">
+                                        {tasks.length === 0 ? (
+                                            <div className="h-32 flex flex-col items-center justify-center text-slate-300 gap-2 border-2 border-dashed border-slate-50 rounded-xl">
+                                                <Clock size={24} />
+                                                <span className="text-sm">No tasks yet</span>
+                                            </div>
+                                        ) : tasks.sort((a,b) => parseInt(a.slots[0]) - parseInt(b.slots[0])).map(task => (
+                                            <div 
+                                                key={task.id} 
+                                                onClick={() => startEditing(task)} 
+                                                onMouseEnter={() => setHoveredTaskId(task.id)}
+                                                onMouseLeave={() => setHoveredTaskId(null)}
+                                                className={`p-3 rounded-xl flex items-center justify-between group/task cursor-pointer transition-all ${editingId === task.id || hoveredTaskId === task.id ? 'bg-blue-50 ring-1 ring-blue-100 scale-[1.02] shadow-sm' : 'hover:bg-slate-50'}`}
+                                            >
+                                                <div className="flex items-center gap-3">
+                                                    <div className={`w-3 h-3 rounded-full ${task.color.bg} shadow-sm`} />
+                                                    <div>
+                                                        <p className={`text-sm font-semibold ${editingId === task.id ? 'text-blue-900' : 'text-slate-700'}`}>{task.title}</p>
+                                                        <p className={`text-[11px] ${editingId === task.id ? 'text-blue-500' : 'text-slate-400'}`}>
+                                                            <span className="font-mono tracking-wide">{getTaskTimeRange(task.slots)}</span>
+                                                            <span className="mx-1.5 opacity-50">|</span>
+                                                            <span>{categoryLabels[task.color.value]}</span>
+                                                        </p>
+                                                    </div>
+                                                </div>
+                                                <button onClick={(e) => deleteTask(e, task.id)} className="text-slate-300 hover:text-red-500 transition-colors p-2 rounded-lg hover:bg-white"><Trash2 size={16} /></button>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+
+                        </div>
+
+                        {/* RIGHT COLUMN: Visuals (Col-8) */}
+                        <div className="lg:col-span-8 space-y-6">
+                            
+                            {/* Graph Container */}
+                            <div className="bg-white rounded-3xl shadow-sm border border-slate-100 p-4 md:p-8 flex justify-center items-center relative overflow-hidden sticky top-24 min-h-[500px] lg:h-[calc(100vh-7rem)]">
+                                 <div className="absolute top-6 left-8 z-10 pointer-events-none">
+                                    {hoveredSlot ? (
+                                        <div className="bg-slate-900/90 text-white text-xs px-4 py-2 rounded-full backdrop-blur-sm shadow-xl font-medium tracking-wide">
+                                            {(() => { const [h, m] = hoveredSlot.split(':'); return `${h}:${m} ${parseInt(h) >= 12 ? 'PM' : 'AM'}`; })()}
+                                        </div>
+                                    ) : <div className="text-slate-400 text-xs font-bold uppercase tracking-widest bg-slate-50 px-3 py-1.5 rounded-full">Hover time</div>}
+                                </div>
+
+                                <div className="absolute top-6 right-8 z-10">
+                                    <button 
+                                        onClick={() => setShowGraphLabels(!showGraphLabels)} 
+                                        className={`flex items-center gap-2 text-xs font-bold uppercase tracking-widest px-4 py-2 rounded-full transition-all ${showGraphLabels ? 'bg-blue-50 text-blue-600 shadow-sm' : 'bg-slate-50 text-slate-400 hover:text-slate-600'}`}
+                                    >
+                                        {showGraphLabels ? <Eye size={14} /> : <EyeOff size={14} />}
+                                        Labels
+                                    </button>
+                                </div>
+                                
+                                <div className="relative w-full max-w-[800px] aspect-square select-none flex justify-center items-center">
+                                    <ChronodexVisual tasks={tasks} interactive={true} selectedSlots={selectedSlots} hoveredSlot={hoveredSlot} editingId={editingId} now={now} selectionColor={newTaskColor} activeRange={activeRange} showLabels={showGraphLabels} onWedgeClick={handleWedgeClick} onWedgeEnter={setHoveredSlot} onWedgeLeave={setHoveredSlot} hoveredTaskId={hoveredTaskId} setHoveredTaskId={setHoveredTaskId} />
+                                </div>
+                            </div>
                         </div>
                     </div>
                 </div>
             ) : (
-                /* HISTORY VIEW */
                 <div className="animate-in fade-in slide-in-from-bottom-4 duration-300">
                      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-8">
-                        <div className="flex items-center gap-4">
-                            <button onClick={() => setView('planner')} className="p-2 hover:bg-slate-100 rounded-full text-slate-500"><ArrowLeft size={20} /></button>
-                            <div>
-                                <h2 className="text-2xl font-bold text-slate-800">History</h2>
-                                <p className="text-slate-500 text-sm">Select a day to view or edit details.</p>
-                            </div>
-                        </div>
-                        
-                        {/* Data Controls */}
-                        <div className="flex gap-2">
-                             <button onClick={exportData} className="flex items-center gap-2 px-3 py-2 bg-white border border-slate-200 text-slate-600 rounded-lg hover:bg-slate-50 transition-colors text-sm font-medium">
-                                 <Download size={16} /> Export Backup
-                             </button>
-                             <label className="flex items-center gap-2 px-3 py-2 bg-white border border-slate-200 text-slate-600 rounded-lg hover:bg-slate-50 transition-colors text-sm font-medium cursor-pointer">
-                                 <Upload size={16} /> Import
-                                 <input type="file" accept=".json" onChange={importData} className="hidden" />
-                             </label>
-                        </div>
+                        <div className="flex items-center gap-4"><button onClick={() => setView('planner')} className="p-2 hover:bg-slate-100 rounded-full text-slate-500"><ArrowLeft size={20} /></button><div><h2 className="text-2xl font-bold text-slate-800">History</h2><p className="text-slate-500 text-sm">Select a day to view or edit details.</p></div></div>
+                        <div className="flex gap-2"><button onClick={exportData} className="flex items-center gap-2 px-3 py-2 bg-white border border-slate-200 text-slate-600 rounded-lg hover:bg-slate-50 transition-colors text-sm font-medium"><Download size={16} /> Export Backup</button><label className="flex items-center gap-2 px-3 py-2 bg-white border border-slate-200 text-slate-600 rounded-lg hover:bg-slate-50 transition-colors text-sm font-medium cursor-pointer"><Upload size={16} /> Import<input type="file" accept=".json" onChange={importData} className="hidden" /></label></div>
                     </div>
-
                     <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-6">
                         {Object.entries(allData).sort((a,b) => new Date(b[0]) - new Date(a[0])).map(([date, dayTasks]) => {
                              const isToday = date === new Date().toISOString().split('T')[0];
                              const totalHours = (dayTasks.reduce((acc, t) => acc + t.slots.length, 0) * 15) / 60;
-                             
                              return (
-                                <div 
-                                    key={date}
-                                    onClick={() => navigateToDate(date)}
-                                    className="group bg-white rounded-xl border border-slate-100 shadow-sm hover:shadow-md hover:border-slate-200 transition-all cursor-pointer overflow-hidden"
-                                >
-                                    <div className="p-4 border-b border-slate-50 flex justify-between items-start bg-slate-50/50">
-                                        <div>
-                                            <p className={`text-sm font-bold ${isToday ? 'text-blue-600' : 'text-slate-700'}`}>
-                                                {new Date(date).toLocaleDateString('en-US', { weekday: 'short', day: 'numeric' })}
-                                            </p>
-                                            <p className="text-xs text-slate-400">{new Date(date).toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}</p>
-                                        </div>
-                                        <div className="flex items-center gap-2">
-                                            {isToday && <span className="bg-blue-100 text-blue-700 text-[10px] font-bold px-2 py-0.5 rounded-full">TODAY</span>}
-                                            <button 
-                                                onClick={(e) => requestDeleteDay(e, date)}
-                                                className="text-slate-400 hover:text-red-500 transition-colors p-1 rounded-full hover:bg-red-50"
-                                                title="Delete this day"
-                                            >
-                                                <Trash2 size={14} />
-                                            </button>
-                                        </div>
-                                    </div>
-                                    
-                                    <div className="p-4 flex flex-col items-center">
-                                        {/* Mini Chronodex */}
-                                        <div className="w-full aspect-square relative mb-2 opacity-80 group-hover:opacity-100 group-hover:scale-105 transition-all">
-                                            {dayTasks.length > 0 ? (
-                                                <ChronodexVisual tasks={dayTasks} width="100%" height="100%" interactive={false} activeRange={activeRange} />
-                                            ) : (
-                                                <div className="w-full h-full rounded-full border-2 border-dashed border-slate-100 flex items-center justify-center">
-                                                    <span className="text-xs text-slate-300">Empty</span>
-                                                </div>
-                                            )}
-                                        </div>
-                                        
-                                        <div className="w-full text-center mt-2">
-                                            <span className="inline-block px-2 py-1 bg-slate-50 rounded text-xs font-medium text-slate-600">
-                                                {totalHours.toFixed(1)}h logged
-                                            </span>
-                                        </div>
-                                    </div>
+                                <div key={date} onClick={() => navigateToDate(date)} className="group bg-white rounded-xl border border-slate-100 shadow-sm hover:shadow-md hover:border-slate-200 transition-all cursor-pointer overflow-hidden">
+                                    <div className="p-4 border-b border-slate-50 flex justify-between items-start bg-slate-50/50"><div><p className={`text-sm font-bold ${isToday ? 'text-blue-600' : 'text-slate-700'}`}>{new Date(date).toLocaleDateString('en-US', { weekday: 'short', day: 'numeric' })}</p><p className="text-xs text-slate-400">{new Date(date).toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}</p></div><div className="flex items-center gap-2">{isToday && <span className="bg-blue-100 text-blue-700 text-[10px] font-bold px-2 py-0.5 rounded-full">TODAY</span>}<button onClick={(e) => requestDeleteDay(e, date)} className="text-slate-400 hover:text-red-500 transition-colors p-1 rounded-full hover:bg-red-50" title="Delete this day"><Trash2 size={14} /></button></div></div>
+                                    <div className="p-4 flex flex-col items-center"><div className="w-full aspect-square relative mb-2 opacity-80 group-hover:opacity-100 group-hover:scale-105 transition-all">{dayTasks.length > 0 ? (<ChronodexVisual tasks={dayTasks} width="100%" height="100%" interactive={false} activeRange={activeRange} showLabels={false} />) : (<div className="w-full h-full rounded-full border-2 border-dashed border-slate-100 flex items-center justify-center"><span className="text-xs text-slate-300">Empty</span></div>)}</div><div className="w-full text-center mt-2"><span className="inline-block px-2 py-1 bg-slate-50 rounded text-xs font-medium text-slate-600">{totalHours.toFixed(1)}h logged</span></div></div>
                                 </div>
                              );
                         })}
@@ -843,102 +806,28 @@
                 </div>
             )}
 
-            {/* DELETE MODAL */}
             {deleteModal.show && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/20 backdrop-blur-sm animate-in fade-in duration-200">
                     <div className="bg-white rounded-2xl shadow-xl border border-slate-100 p-6 max-w-sm w-full transform scale-100 animate-in zoom-in-95 duration-200">
                         <div className="flex flex-col items-center text-center gap-4">
-                            <div className="w-12 h-12 rounded-full bg-red-50 text-red-500 flex items-center justify-center">
-                                <Trash2 size={24} />
-                            </div>
-                            <div>
-                                <h3 className="text-lg font-bold text-slate-800">Delete History?</h3>
-                                <p className="text-sm text-slate-500 mt-1">
-                                    Are you sure you want to delete the data for <span className="font-medium text-slate-700">{new Date(deleteModal.date).toLocaleDateString()}</span>? This cannot be undone.
-                                </p>
-                            </div>
-                            <div className="flex gap-3 w-full mt-2">
-                                <button 
-                                    onClick={() => setDeleteModal({ show: false, date: null })}
-                                    className="flex-1 py-2.5 bg-slate-100 text-slate-700 rounded-xl font-medium hover:bg-slate-200 transition-colors"
-                                >
-                                    Cancel
-                                </button>
-                                <button 
-                                    onClick={confirmDeleteDay}
-                                    className="flex-1 py-2.5 bg-red-500 text-white rounded-xl font-medium hover:bg-red-600 transition-colors shadow-sm shadow-red-200"
-                                >
-                                    Delete
-                                </button>
-                            </div>
+                            <div className="w-12 h-12 rounded-full bg-red-50 text-red-500 flex items-center justify-center"><Trash2 size={24} /></div>
+                            <div><h3 className="text-lg font-bold text-slate-800">Delete History?</h3><p className="text-sm text-slate-500 mt-1">Are you sure you want to delete the data for <span className="font-medium text-slate-700">{new Date(deleteModal.date).toLocaleDateString()}</span>? This cannot be undone.</p></div>
+                            <div className="flex gap-3 w-full mt-2"><button onClick={() => setDeleteModal({ show: false, date: null })} className="flex-1 py-2.5 bg-slate-100 text-slate-700 rounded-xl font-medium hover:bg-slate-200 transition-colors">Cancel</button><button onClick={confirmDeleteDay} className="flex-1 py-2.5 bg-red-500 text-white rounded-xl font-medium hover:bg-red-600 transition-colors shadow-sm shadow-red-200">Delete</button></div>
                         </div>
                     </div>
                 </div>
             )}
 
-            {/* SETTINGS MODAL */}
             {settingsModal && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/20 backdrop-blur-sm animate-in fade-in duration-200">
                     <div className="bg-white rounded-2xl shadow-xl border border-slate-100 p-6 max-w-sm w-full transform scale-100 animate-in zoom-in-95 duration-200">
-                        <div className="flex items-center justify-between mb-4">
-                            <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2">
-                                <Settings size={20} className="text-slate-400" /> Active Hours
-                            </h3>
-                            <button onClick={() => setSettingsModal(false)} className="text-slate-400 hover:text-slate-600">
-                                <X size={20} />
-                            </button>
-                        </div>
-                        
-                        <p className="text-sm text-slate-500 mb-6 leading-relaxed">
-                            Define your active day to hide inactive (sleep) hours from the visual graph.
-                        </p>
-
+                        <div className="flex items-center justify-between mb-4"><h3 className="text-lg font-bold text-slate-800 flex items-center gap-2"><Settings size={20} className="text-slate-400" /> Active Hours</h3><button onClick={() => setSettingsModal(false)} className="text-slate-400 hover:text-slate-600"><X size={20} /></button></div>
+                        <p className="text-sm text-slate-500 mb-6 leading-relaxed">Define your active day to hide inactive (sleep) hours from the visual graph.</p>
                         <div className="space-y-4">
-                            <div>
-                                <label className="block text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">Day Start (0-23)</label>
-                                <div className="relative">
-                                    <select 
-                                        value={activeRange[0]}
-                                        onChange={(e) => setActiveRange([parseInt(e.target.value), activeRange[1]])}
-                                        className="w-full appearance-none bg-slate-50 border border-slate-200 text-slate-700 py-3 px-4 pr-8 rounded-xl focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
-                                    >
-                                        {[...Array(24).keys()].map(h => (
-                                            <option key={h} value={h} disabled={h >= activeRange[1]}>{h}:00</option>
-                                        ))}
-                                    </select>
-                                    <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-4 text-slate-500">
-                                        <svg className="fill-current h-4 w-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M9.293 12.95l.707.707L15.657 8l-1.414-1.414L10 10.828 5.757 6.586 4.343 8z"/></svg>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div>
-                                <label className="block text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">Day End (1-24)</label>
-                                <div className="relative">
-                                    <select 
-                                        value={activeRange[1]}
-                                        onChange={(e) => setActiveRange([activeRange[0], parseInt(e.target.value)])}
-                                        className="w-full appearance-none bg-slate-50 border border-slate-200 text-slate-700 py-3 px-4 pr-8 rounded-xl focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
-                                    >
-                                        {[...Array(25).keys()].slice(1).map(h => (
-                                            <option key={h} value={h} disabled={h <= activeRange[0]}>{h}:00</option>
-                                        ))}
-                                    </select>
-                                    <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-4 text-slate-500">
-                                        <svg className="fill-current h-4 w-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M9.293 12.95l.707.707L15.657 8l-1.414-1.414L10 10.828 5.757 6.586 4.343 8z"/></svg>
-                                    </div>
-                                </div>
-                            </div>
+                            <div><label className="block text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">Day Start (0-23)</label><div className="relative"><select value={activeRange[0]} onChange={(e) => setActiveRange([parseInt(e.target.value), activeRange[1]])} className="w-full appearance-none bg-slate-50 border border-slate-200 text-slate-700 py-3 px-4 pr-8 rounded-xl focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500">{[...Array(24).keys()].map(h => (<option key={h} value={h} disabled={h >= activeRange[1]}>{h}:00</option>))}</select><div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-4 text-slate-500"><svg className="fill-current h-4 w-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M9.293 12.95l.707.707L15.657 8l-1.414-1.414L10 10.828 5.757 6.586 4.343 8z"/></svg></div></div></div>
+                            <div><label className="block text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">Day End (1-24)</label><div className="relative"><select value={activeRange[1]} onChange={(e) => setActiveRange([activeRange[0], parseInt(e.target.value)])} className="w-full appearance-none bg-slate-50 border border-slate-200 text-slate-700 py-3 px-4 pr-8 rounded-xl focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500">{[...Array(25).keys()].slice(1).map(h => (<option key={h} value={h} disabled={h <= activeRange[0]}>{h}:00</option>))}</select><div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-4 text-slate-500"><svg className="fill-current h-4 w-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M9.293 12.95l.707.707L15.657 8l-1.414-1.414L10 10.828 5.757 6.586 4.343 8z"/></svg></div></div></div>
                         </div>
-
-                        <div className="mt-6 pt-4 border-t border-slate-100 flex justify-end">
-                            <button 
-                                onClick={() => setSettingsModal(false)}
-                                className="px-6 py-2.5 bg-slate-800 text-white rounded-xl font-medium hover:bg-slate-700 transition-colors shadow-lg shadow-slate-200"
-                            >
-                                Done
-                            </button>
-                        </div>
+                        <div className="mt-6 pt-4 border-t border-slate-100 flex justify-end"><button onClick={() => setSettingsModal(false)} className="px-6 py-2.5 bg-slate-800 text-white rounded-xl font-medium hover:bg-slate-700 transition-colors shadow-lg shadow-slate-200">Done</button></div>
                     </div>
                 </div>
             )}
